@@ -1,0 +1,208 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net — default deny all paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwnerPath(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidPillar(pillarId) {
+      return pillarId in [
+        'cap1',
+        'cap2',
+        'cap3',
+        'cap4',
+        'v1_aeronave',
+        'v2_formula',
+        'v3_foguete',
+        'v4_cubesat',
+        'v5_moto',
+        'midia'
+      ];
+    }
+
+    function isValidIsoDate(d) {
+      return d is string && d.size() == 10 && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    // 3. Entity Validation Blueprint: GanttTask
+    function isValidGanttTask(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'pillarId', 'title', 'phase', 'assignee',
+          'startDate', 'endDate', 'progress', 'status', 'orderIndex',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'pillarId', 'title', 'phase', 'assignee',
+          'startDate', 'endDate', 'progress', 'status', 'orderIndex',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidPillar(data.pillarId)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+        && data.phase is string && data.phase.size() >= 1 && data.phase.size() <= 60
+        && data.assignee is string && data.assignee.size() >= 1 && data.assignee.size() <= 60
+        && isValidIsoDate(data.startDate)
+        && isValidIsoDate(data.endDate)
+        && data.endDate >= data.startDate
+        && (data.progress is int || data.progress is float)
+        && data.progress >= 0 && data.progress <= 100
+        && data.status in ['nao_iniciada', 'em_andamento', 'concluida', 'atrasada']
+        && (data.orderIndex is int || data.orderIndex is float)
+        && data.orderIndex >= 0 && data.orderIndex <= 10000
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. Entity Validation Blueprint: BudgetItem
+    function isValidBudgetItem(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'pillarId', 'description', 'category', 'unit',
+          'quantity', 'unitCost', 'actualCost', 'status', 'supplier',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'pillarId', 'description', 'category', 'unit',
+          'quantity', 'unitCost', 'actualCost', 'status', 'supplier',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidPillar(data.pillarId)
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 140
+        && data.category in [
+          'Hardware e BOM',
+          'Materiais e Manufatura',
+          'Infraestrutura',
+          'Ferramentas e Software',
+          'Testes e Certificação',
+          'Mídia e Documentação'
+        ]
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24
+        && (data.quantity is int || data.quantity is float)
+        && data.quantity >= 0 && data.quantity <= 1000000
+        && (data.unitCost is int || data.unitCost is float)
+        && data.unitCost >= 0 && data.unitCost <= 100000000
+        && (data.actualCost is int || data.actualCost is float)
+        && data.actualCost >= 0 && data.actualCost <= 100000000
+        && data.status in ['planejado', 'cotado', 'aprovado', 'pago']
+        && data.supplier is string && data.supplier.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 5. User-Scoped Gantt Tasks Collection
+    match /users/{userId}/ganttTasks/{taskId} {
+      allow get: if isValidId(userId) && isValidId(taskId) && isOwnerPath(userId) && existing().ownerId == request.auth.uid;
+      allow list: if isValidId(userId) && isOwnerPath(userId) && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(taskId)
+        && isValidGanttTask(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(taskId)
+        && isValidGanttTask(incoming(), userId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action A: Schedule Drag / Resize / Reorder
+          incoming().diff(existing()).affectedKeys().hasOnly(['startDate', 'endDate', 'orderIndex', 'updatedAt']) ||
+          // Action B: Progress & Status Execution Update
+          incoming().diff(existing()).affectedKeys().hasOnly(['progress', 'status', 'updatedAt']) ||
+          // Action C: Full Task Edit (non-immutable fields only)
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'pillarId', 'title', 'phase', 'assignee',
+            'startDate', 'endDate', 'progress', 'status',
+            'orderIndex', 'notes', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(taskId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // 6. User-Scoped Editable Budget Items Collection
+    match /users/{userId}/budgetItems/{itemId} {
+      allow get: if isValidId(userId) && isValidId(itemId) && isOwnerPath(userId) && existing().ownerId == request.auth.uid;
+      allow list: if isValidId(userId) && isOwnerPath(userId) && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(itemId)
+        && isValidBudgetItem(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(itemId)
+        && isValidBudgetItem(incoming(), userId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action A: Financial Values Update (blocked once paid unless status transitions)
+          (existing().status != 'pago' && incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'unitCost', 'actualCost', 'updatedAt'])) ||
+          // Action B: Procurement Status Transition (supports finalizing or reopening)
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'actualCost', 'updatedAt']) ||
+          // Action C: Full Row Inline Edit (blocked on paid rows unless status leaves 'pago')
+          ((existing().status != 'pago' || incoming().status != 'pago') && incoming().diff(existing()).affectedKeys().hasOnly([
+            'pillarId', 'description', 'category', 'unit',
+            'quantity', 'unitCost', 'actualCost', 'status',
+            'supplier', 'updatedAt'
+          ]))
+        );
+
+      allow delete: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(itemId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

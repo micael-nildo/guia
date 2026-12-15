@@ -1,0 +1,6 @@
+{
+  "name": "Atlas Técnico — Guia Interativo de Organização, Criação e Engenharia",
+  "description": "Plataforma web editorial e interativa baseada no Livro Guia Avançado dos Cinco Pilares: Planejamento, Estudo FSRS, Empreendedorismo, Artes Gratuitas e Engenharia Veicular com estúdio 3D e anexos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
